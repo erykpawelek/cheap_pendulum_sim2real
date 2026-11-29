@@ -187,6 +187,8 @@ class FurutaEnv(gym.Env):
         elif self.np_random.random() < 0.3:
             # Start anywhere for variety in the swing-up trajectory
             self.data.qpos[1] = self.np_random.uniform(low=-np.pi, high=np.pi)
+        # No else branch on purpose: otherwise qpos[1] keeps qpos0 + small noise (~0 rad),
+        # i.e. the pendulum hangs straight down at rest (the real start)
             
         self.data.qvel[:] = qvel_noise
         
@@ -259,7 +261,7 @@ class FurutaEnv(gym.Env):
         
         # 3. Smooth control and arm centering factor in range (0.0, 1.0]:
         arm_damping = np.exp(
-            -0.05 * (motor_pos ** 2) 
+            - 0.05 * (motor_pos ** 2) 
             - 0.005 * (motor_vel ** 2) 
             - 0.002 * (target_vel ** 2)
         )
