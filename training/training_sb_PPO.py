@@ -3,12 +3,33 @@ import gymnasium as gym
 from datetime import datetime
 from pathlib import Path
 from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 # Import package to trigger Gymnasium environment registration
 import simulation.envs
+
+
+TOTAL_TIMESTEPS = 1_000_000
+ACTION_DELAY = 1           # fixed action delay in control samples (1 sample = 20 ms)
+TOP_START_P0 = 0.5         # share of episodes starting near upright at the beginning
+TOP_START_P1 = 0.15        # ... and after the anneal (kept > 0 to keep practicing the catch)
+ANNEAL_STEPS = 500_000     # linear decay length in timesteps
+
+
+class TopStartCurriculum(BaseCallback):
+    """Linearly lowers the near-upright start probability so training moves to swing-up."""
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_end(self) -> None:
+        frac = min(1.0, self.num_timesteps / ANNEAL_STEPS)
+        p = TOP_START_P0 + frac * (TOP_START_P1 - TOP_START_P0)
+        self.training_env.env_method("set_top_start_prob", p)
+        self.logger.record("curriculum/top_start_prob", p)
 
 
 def linear_schedule(initial_value: float, final_value: float = 5e-5):
@@ -48,7 +69,10 @@ def main():
     print("Environment check passed successfully!")
 
     # Create 4 parallel environments to collect diverse trajectories simultaneously
-    vec_env = make_vec_env(env_id, n_envs=4, seed=42, vec_env_cls=DummyVecEnv)
+    vec_env = make_vec_env(
+        env_id, n_envs=4, seed=42, vec_env_cls=DummyVecEnv,
+        env_kwargs=dict(action_delay=ACTION_DELAY, top_start_prob=TOP_START_P0),
+    )
 
     # Normalize observations only; keep the [0.0, 1.0] reward scale untouched
     # gamma=0.995 matches PPO's 4-second effective planning horizon at 50 Hz
@@ -84,7 +108,7 @@ def main():
     )
 
     print("Starting PPO training process...")
-    model.learn(total_timesteps=1_000_000)
+    model.learn(total_timesteps=TOTAL_TIMESTEPS, callback=TopStartCurriculum())
     print("Training finished successfully!")
 
     # Save archived copy to timestamped training/logs/ folder
@@ -101,7 +125,8 @@ def main():
 
     # --- Visual Evaluation ---
     print("\nRunning visual evaluation of the trained PPO policy...")
-    eval_env = DummyVecEnv([lambda: gym.make(env_id, render_mode="human")])
+    eval_env = DummyVecEnv([lambda: gym.make(
+        env_id, render_mode="human", action_delay=ACTION_DELAY, top_start_prob=0.0)])
 
     # Load observation scaling statistics from models/ and freeze them
     eval_env = VecNormalize.load(latest_stats_path, eval_env)
