@@ -1,5 +1,6 @@
 import os
 import time
+from collections import deque
 from pathlib import Path
 import numpy as np
 import gymnasium as gym
@@ -7,6 +8,7 @@ from gymnasium import spaces
 import mujoco
 
 from . import stepper_motor
+from .as5600_encoder import AS5600Encoder
 
 
 def get_default_xml_path() -> str:
@@ -42,7 +44,10 @@ class FurutaEnv(gym.Env):
         self, 
         xml_path=None,
         frame_skip=40,
-        render_mode=None
+        render_mode=None,
+        realistic_sensors=True,
+        action_delay=1,
+        top_start_prob=0.5
     ):
         super().__init__()
         
@@ -64,7 +69,21 @@ class FurutaEnv(gym.Env):
         
         # Initialize the electromechanical stepper motor model with MuJoCo's timestep
         self.stepper = stepper_motor.StepperMotor(self.model.opt.timestep)
-        
+
+        # AS5600 encoder on the pendulum axis: noise + 12-bit quantization of the
+        # observation. The reward is still computed from the ideal state.
+        self.encoder = (
+            AS5600Encoder(self.frame_skip * self.model.opt.timestep) if realistic_sensors else None
+        )
+
+        # Fixed communication latency: the motor command is `action_delay` control samples
+        # (1 sample = 20 ms) older than the policy output.
+        self.action_delay = action_delay
+        self._pending = deque()
+
+        # Probability that an episode starts near upright (annealed by the training callback)
+        self.top_start_prob = top_start_prob
+
         # Action space: Target angular velocity for the stepper motor [rad/s]
         self.max_velocity = stepper_motor.MAX_SPEED
         self.action_space = spaces.Box(
@@ -91,6 +110,10 @@ class FurutaEnv(gym.Env):
         Executes one control step (50 Hz) by running 'frame_skip' physics and 
         stepper motor substeps (2000 Hz) in MuJoCo.
         """
+        # Delay line: the motor gets the action computed `delay` samples ago
+        self._pending.append(action)
+        action = self._pending.popleft()
+
         # Extract scalar target velocity command from action array
         target_vel = float(np.clip(action[0], -self.max_velocity, self.max_velocity))
         
@@ -111,16 +134,18 @@ class FurutaEnv(gym.Env):
             if self.stepper.stalled:
                 break
         
-        # Collect current observations
-        obs = self._get_obs()
-        
+        # Ideal state (used for reward) and what the controller would actually measure
+        true_obs = self._get_obs()
+        obs = self._sense(true_obs, self.encoder.read(self.data.qpos[1], self.np_random)
+                          if self.encoder else None)
+
         # Check physical stall and arm rotation limit separately
         arm_limit_hit = bool(abs(self.data.qpos[0]) > 2 * np.pi)
         terminated = bool(self.stepper.stalled or arm_limit_hit)
         truncated = False
 
         # Compute reward (returns 0.0 if terminated early)
-        reward = self._compute_reward(obs, target_vel, terminated)
+        reward = self._compute_reward(true_obs, target_vel, terminated)
 
         # Report true stepper stall separately from arm angle limit violations
         info = {
@@ -141,7 +166,10 @@ class FurutaEnv(gym.Env):
         learning of both upright stabilization and full swing-up dynamics.
         """
         super().reset(seed=seed)
-        
+
+        # The motor holds zero command until the first delayed action arrives
+        self._pending = deque([np.zeros(1, dtype=np.float32)] * self.action_delay)
+
         # Reset MuJoCo data to initial XML state
         mujoco.mj_resetData(self.model, self.data)
         
@@ -151,12 +179,13 @@ class FurutaEnv(gym.Env):
         
         self.data.qpos[:] = self.model.qpos0 + qpos_noise
         
-        # Hybrid initialization: 50% near upright equilibrium (pi), 50% full circle
-        if self.np_random.random() < 0.5:
+        # Hybrid initialization: top_start_prob near upright (pi); otherwise mostly hanging
+        # at rest (the real start, qpos[1] stays ~0) and sometimes anywhere on the circle
+        if self.np_random.random() < self.top_start_prob:
             # Start near the top so the agent quickly discovers how to brake and balance
             self.data.qpos[1] = np.pi + self.np_random.uniform(low=-0.3, high=0.3)
-        else:
-            # Start anywhere to learn the full swing-up trajectory
+        elif self.np_random.random() < 0.3:
+            # Start anywhere for variety in the swing-up trajectory
             self.data.qpos[1] = self.np_random.uniform(low=-np.pi, high=np.pi)
             
         self.data.qvel[:] = qvel_noise
@@ -170,7 +199,21 @@ class FurutaEnv(gym.Env):
         if self.render_mode == "human":
             self.render()
             
-        return self._get_obs(), {}
+        reading = self.encoder.reset(self.data.qpos[1], self.np_random) if self.encoder else None
+        return self._sense(self._get_obs(), reading), {}
+
+    def set_top_start_prob(self, p):
+        """Called through VecEnv.env_method by the training curriculum callback."""
+        self.top_start_prob = float(p)
+
+    def _sense(self, true_obs, reading):
+        """Replaces pendulum sin/cos/velocity with the encoder reading (angle, velocity)."""
+        if reading is None:
+            return true_obs
+        angle, vel = reading
+        obs = true_obs.copy()
+        obs[0], obs[1], obs[2] = np.sin(angle), np.cos(angle), vel
+        return obs
 
     def _get_obs(self):
         """
