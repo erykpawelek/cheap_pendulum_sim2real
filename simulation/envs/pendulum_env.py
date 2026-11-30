@@ -63,18 +63,19 @@ class FurutaEnv(gym.Env):
         self.data = mujoco.MjData(self.model)
         
         # Number of physics substeps (0.5 ms each) per single Gym control step
-        # frame_skip=20 gives a 10 ms (100 Hz) control loop interval
+        # frame_skip=40 gives a 20 ms (50 Hz) control loop interval
         self.frame_skip = frame_skip
         self.render_mode = render_mode
         
         # Initialize the electromechanical stepper motor model with MuJoCo's timestep
         self.stepper = stepper_motor.StepperMotor(self.model.opt.timestep)
 
-        # AS5600 encoder on the pendulum axis: noise + 12-bit quantization of the
-        # observation. The reward is still computed from the ideal state.
-        self.encoder = (
-            AS5600Encoder(self.frame_skip * self.model.opt.timestep) if realistic_sensors else None
-        )
+        # AS5600 encoders: noise + 12-bit quantization of the observation. One on the
+        # pendulum axis, one on the motor shaft (multi-turn, as the MCU accumulates it).
+        # The reward is still computed from the ideal state.
+        control_dt = self.frame_skip * self.model.opt.timestep
+        self.encoder = AS5600Encoder(control_dt) if realistic_sensors else None
+        self.motor_encoder = AS5600Encoder(control_dt, multiturn=True) if realistic_sensors else None
 
         # Fixed communication latency: the motor command is `action_delay` control samples
         # (1 sample = 20 ms) older than the policy output.
@@ -114,7 +115,7 @@ class FurutaEnv(gym.Env):
         self._pending.append(action)
         action = self._pending.popleft()
 
-        # Extract scalar target velocity command from action array
+        # Extract scalar target velocity command from action array (Unnecessary when learning is conducted with StableBaselines3)
         target_vel = float(np.clip(action[0], -self.max_velocity, self.max_velocity))
         
         # Run high-frequency physics and electromagnetic simulation loop
@@ -136,8 +137,11 @@ class FurutaEnv(gym.Env):
         
         # Ideal state (used for reward) and what the controller would actually measure
         true_obs = self._get_obs()
-        obs = self._sense(true_obs, self.encoder.read(self.data.qpos[1], self.np_random)
-                          if self.encoder else None)
+        obs = self._sense(
+            true_obs,
+            reading_pendulum=self.encoder.read(self.data.qpos[1], self.np_random) if self.encoder else None,
+            reading_motor=self.motor_encoder.read(self.data.qpos[0], self.np_random) if self.motor_encoder else None,
+        )
 
         # Check physical stall and arm rotation limit separately
         arm_limit_hit = bool(abs(self.data.qpos[0]) > 2 * np.pi)
@@ -201,20 +205,23 @@ class FurutaEnv(gym.Env):
         if self.render_mode == "human":
             self.render()
             
-        reading = self.encoder.reset(self.data.qpos[1], self.np_random) if self.encoder else None
-        return self._sense(self._get_obs(), reading), {}
+        reading_pendulum = self.encoder.reset(self.data.qpos[1], self.np_random) if self.encoder else None
+        reading_motor = self.motor_encoder.reset(self.data.qpos[0], self.np_random) if self.motor_encoder else None
+        return self._sense(self._get_obs(), reading_pendulum, reading_motor), {}
 
     def set_top_start_prob(self, p):
         """Called through VecEnv.env_method by the training curriculum callback."""
         self.top_start_prob = float(p)
 
-    def _sense(self, true_obs, reading):
-        """Replaces pendulum sin/cos/velocity with the encoder reading (angle, velocity)."""
-        if reading is None:
+    def _sense(self, true_obs, reading_pendulum, reading_motor):
+        """Replaces pendulum sin/cos/velocity and motor pos/velocity with encoder readings."""
+        if reading_pendulum is None or reading_motor is None:
             return true_obs
-        angle, vel = reading
+        angle, vel = reading_pendulum
+        motor_pos, motor_vel = reading_motor
         obs = true_obs.copy()
         obs[0], obs[1], obs[2] = np.sin(angle), np.cos(angle), vel
+        obs[3], obs[4] = motor_pos, motor_vel
         return obs
 
     def _get_obs(self):
@@ -235,14 +242,14 @@ class FurutaEnv(gym.Env):
             motor_vel
         ], dtype=np.float32)
 
-    def _compute_reward(self, obs, target_vel, stalled):
+    def _compute_reward(self, obs, target_vel, terminated):
         """
         Calculates a strictly non-negative reward in range [0.0, 1.0].
         Uses tight multiplicative Gaussian kernels to prevent multiple rotations 
         (windmill effect) and force crisp braking at the upright equilibrium.
         """
-        # Return 0.0 immediately if the stepper motor loses synchronization
-        if stalled:
+        # Return 0.0 immediately on termination (stepper stall or arm limit hit)
+        if terminated:
             return 0.0
             
         cos_theta = obs[1]

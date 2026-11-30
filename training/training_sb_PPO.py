@@ -1,9 +1,10 @@
+import shutil
 import time
 import gymnasium as gym
 from datetime import datetime
 from pathlib import Path
 from stable_baselines3 import PPO
-from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.callbacks import BaseCallback, EvalCallback
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
@@ -17,6 +18,8 @@ ACTION_DELAY = 1           # fixed action delay in control samples (1 sample = 2
 TOP_START_P0 = 0.5         # share of episodes starting near upright at the beginning
 TOP_START_P1 = 0.15        # ... and after the anneal (kept > 0 to keep practicing the catch)
 ANNEAL_STEPS = 500_000     # linear decay length in timesteps
+EVAL_FREQ = 25_000         # evaluate the policy every N timesteps (summed over all envs)
+EVAL_EPISODES = 5          # deterministic episodes per evaluation
 
 
 class TopStartCurriculum(BaseCallback):
@@ -30,6 +33,21 @@ class TopStartCurriculum(BaseCallback):
         p = TOP_START_P0 + frac * (TOP_START_P1 - TOP_START_P0)
         self.training_env.env_method("set_top_start_prob", p)
         self.logger.record("curriculum/top_start_prob", p)
+
+
+class SaveNormStats(BaseCallback):
+    """Saves VecNormalize stats whenever EvalCallback finds a new best model.
+
+    best_model.zip is useless without the observation statistics it was trained with.
+    """
+
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+
+    def _on_step(self) -> bool:
+        self.model.get_vec_normalize_env().save(self.path)
+        return True
 
 
 def linear_schedule(initial_value: float, final_value: float = 5e-5):
@@ -55,7 +73,7 @@ def main():
     log_model_path = str(log_dir / "ppo_furuta_pendulum")
     log_stats_path = str(log_dir / "vec_normalize.pkl")
 
-    # Root-level models/ directory (sibling to training/) storing the latest artifacts
+    # Root-level models/ directory (sibling to training/) storing the BEST artifacts
     # under fixed filenames for convenient evaluation and ONNX export
     models_dir = Path("models")
     models_dir.mkdir(parents=True, exist_ok=True)
@@ -84,6 +102,23 @@ def main():
         gamma=0.995,
     )
 
+    # Separate evaluation env: deterministic policy, real start (hanging at rest), frozen stats.
+    # EvalCallback copies the training normalization stats into it before every evaluation.
+    eval_vec_env = VecNormalize(
+        make_vec_env(env_id, n_envs=1, seed=123, vec_env_cls=DummyVecEnv,
+                     env_kwargs=dict(action_delay=ACTION_DELAY, top_start_prob=0.0)),
+        training=False, norm_obs=True, norm_reward=False, clip_obs=10.0,
+    )
+    best_stats_path = str(log_dir / "vec_normalize_best.pkl")
+    eval_callback = EvalCallback(
+        eval_vec_env,
+        n_eval_episodes=EVAL_EPISODES,
+        eval_freq=EVAL_FREQ // 4,  # counted in calls per env; 4 training envs
+        deterministic=True,
+        best_model_save_path=str(log_dir),  # writes best_model.zip
+        callback_on_new_best=SaveNormStats(best_stats_path),
+    )
+
     # Define custom MLP architecture: 2 hidden layers of 128 neurons each
     policy_kwargs = dict(
         net_arch=dict(pi=[128, 128], vf=[128, 128])
@@ -108,20 +143,27 @@ def main():
     )
 
     print("Starting PPO training process...")
-    model.learn(total_timesteps=TOTAL_TIMESTEPS, callback=TopStartCurriculum())
+    model.learn(total_timesteps=TOTAL_TIMESTEPS, callback=[TopStartCurriculum(), eval_callback])
     print("Training finished successfully!")
 
     # Save archived copy to timestamped training/logs/ folder
     model.save(log_model_path)
     vec_env.save(log_stats_path)
 
-    # Save latest copy to root models/ folder for immediate testing and ONNX conversion
-    model.save(latest_model_path)
-    vec_env.save(latest_stats_path)
+    # Best model (by deterministic eval reward) goes to the root models/ folder for testing and
+    # ONNX conversion. The last model stays only in the timestamped log folder above.
+    best_model_file = log_dir / "best_model.zip"
+    if best_model_file.exists():
+        shutil.copy(best_model_file, latest_model_path + ".zip")
+        shutil.copy(best_stats_path, latest_stats_path)
+    else:  # no evaluation ran (very short training): fall back to the last model
+        model.save(latest_model_path)
+        vec_env.save(latest_stats_path)
     vec_env.close()
+    eval_vec_env.close()
 
     print(f"Archived model to '{log_model_path}.zip' and stats to '{log_stats_path}'.")
-    print(f"Updated latest test artifacts in '{models_dir}/'.")
+    print(f"Best model and its stats copied to '{models_dir}/'.")
 
     # --- Visual Evaluation ---
     print("\nRunning visual evaluation of the trained PPO policy...")
@@ -133,6 +175,7 @@ def main():
     eval_env.training = False
     eval_env.norm_reward = False
 
+    model = PPO.load(latest_model_path, device="cpu")  # the best model, matching the stats
     obs = eval_env.reset()
     # Run 1000 steps at 50 Hz (20 seconds of real-time visualization)
     for _ in range(1000):
