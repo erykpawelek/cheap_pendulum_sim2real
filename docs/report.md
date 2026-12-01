@@ -48,7 +48,7 @@ The main part of this report is the search for compact policies. An optimization
 The goal is to reduce the memory footprint of a PPO-trained policy while keeping its ability to balance the digital twin. Each trained actor is pruned layer by layer (L1 unstructured pruning, sparsity 0–95% per layer, step 5%) without retraining. Optuna searches the per-layer sparsities as a multi-objective problem, and every candidate is evaluated deterministically on the same 8 start states. The memory footprint counts only the non-zero actor weights and biases (float32) as the ones that are 0 value are conisdered pruned completly and prefore can be removed.
 
 To see the pareto graphs and points interactively we provide the `optuna_studies.db` database in the repository with all the experiments. To run it locally `uvx optuna-dashboard sqlite:///experiments/optuna_studies.db`
-<img src="/docs/images/db.png" alt="figure showing the optuna study previewer" width="50%"/>
+<img src="/docs/images/db.png" alt="figure showing the optuna study previewer" width="80%"/>
 
 | # | Run | Actor | Objectives |
 |---|-----|-------|------------|
