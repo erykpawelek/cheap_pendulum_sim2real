@@ -6,6 +6,7 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.env_checker import check_env
 from stable_baselines3.common.env_util import make_vec_env
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+from torch import nn
 
 # Import package to trigger Gymnasium environment registration
 import simulation.envs
@@ -62,7 +63,9 @@ def main():
 
     # Define custom MLP architecture: 2 hidden layers of 128 neurons each
     policy_kwargs = dict(
-        net_arch=dict(pi=[128, 128], vf=[128, 128])
+        activation_fn=nn.ReLU,
+        net_arch=dict(pi=[128, 128, 128, 128, 128],
+                       vf=[128, 128])
     )
 
     # Initialize PPO with KL safeguard, moderate epochs, and standard Gaussian exploration

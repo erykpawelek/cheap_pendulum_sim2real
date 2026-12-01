@@ -4,14 +4,9 @@
 
 Balancing an inverted pendulum is a classic benchmark for control and reinforcement learning (RL). It is a fast, unstable, nonlinear system: a small error grows quickly, so the controller must react in real time. In this project we study how **small** such a learned controller can be made. A policy that fits in very little memory can run on a cheap microcontroller instead of a full computer.
 
-The project therefore has two goals:
-
-1. Train an RL agent that swings the pendulum up and balances it upright in a digital twin.
-2. Find the best trade-off between balancing performance and the policy's memory footprint, using the full-size agent as the baseline.
-
 ### 1.1 The plant: a cheap Furuta pendulum
 
-The system is a **Furuta pendulum**, also called a rotary inverted pendulum. A horizontal arm rotates in the horizontal plane and carries a pendulum rod at its tip. The rod swings freely in a vertical plane. Only the arm is actuated, so the controller must move the arm to swing the rod up and then hold it upright. The system is underactuated: there are two degrees of freedom but only one input.
+The system is a **Furuta pendulum**, also called a rotary inverted pendulum. The system is underactuated: there are two degrees of freedom but only one input.
 
 We call the build *cheap* on purpose. The arm is driven by an open-loop **NEMA-17 stepper motor (17HS4401)**, not by a servo with an encoder-based torque loop. Such a motor is inexpensive, but it has limits: finite holding torque, back-EMF at speed, cogging, and the risk of **stalling** (losing synchronization) when the arm is pushed too hard. These effects matter for the controller, so they are part of the model.
 
@@ -47,3 +42,46 @@ The baseline controller is trained with **Proximal Policy Optimization (PPO)** f
 ### 1.5 Optimization
 
 The main part of this report is the search for compact policies. An optimization framework explores network architectures and looks for the best trade-off between balancing reward and memory footprint. This is covered in the following sections.
+
+## 2. Evolutionary optimization of memory footprint and success metrics
+
+The goal is to reduce the memory footprint of a PPO-trained policy while keeping its ability to balance the digital twin. Each trained actor is pruned layer by layer (L1 unstructured pruning, sparsity 0–95% per layer, step 5%) without retraining. Optuna searches the per-layer sparsities as a multi-objective problem, and every candidate is evaluated deterministically on the same 8 start states. The memory footprint counts only the non-zero actor weights and biases (float32) as the ones that are 0 value are conisdered pruned completly and prefore can be removed.
+
+| # | Run | Actor | Objectives |
+|---|-----|-------|------------|
+| 1 | `memory_optimization_64` | 3 × 64 | reward, memory |
+| 2 | `memory_optimization_128` | 3 × 128, updated reward | reward, memory |
+| 3 | `choosen_precise_metrics_64_4obj_nsga` | 3 × 64 (baseline of run 1) | control metrics, memory |
+| 4 | `choosen_precise_metrics_128_4obj_nsga` | 3 × 128 (baseline of run 2) | control metrics, memory |
+| 5 | `deep_model_optimization` | 5 × 128 | reward, memory |
+| 6 | `deep_model_optimization_precise_metrics_3obj_nsga3` | 5 × 128 (baseline of run 5) | return, RMSE, memory |
+
+Runs 1, 2 and 5 maximize the mean episode reward. Runs 3, 4 and 6 replace the reward with chosen control metrics, such as angle RMSE, control effort and time spent upright.
+
+### 2.2 Results
+
+**Run 1 – `memory_optimization_64`.** The baseline uses 18 KB with a mean reward of 580. The best Pareto point uses 10.64 KB with a mean reward of 892. Pruning therefore improved the policy and reduced its memory at the same time, without retraining. The pruned policy also balances visibly more stably. The search took about 1 min, while retraining takes about 15 min.
+
+<!-- Figure: Pareto front and optimization history, run 1 -->
+
+**Run 2 – `memory_optimization_128`.** With the updated reward, the baseline is already stable, and no pruned policy exceeds it. Pruning instead trades a small loss in reward for a large memory reduction. The baseline uses 68 KB with a mean reward of 944. A representative Pareto point uses 29.4 KB with a mean reward of 934, so memory drops by 57% for a 1% loss in reward.
+
+<!-- Figure: Pareto front and optimization history, run 2 -->
+
+**Run 3 – chosen metrics, 3 × 64.** The results are similar to run 1.
+
+**Run 4 – chosen metrics, 3 × 128.** The results are similar to run 2.
+
+<!-- Figure: Pareto fronts, runs 3 and 4 -->
+
+**Run 5 – `deep_model_optimization`.** The deep baseline is a weak controller: it uses 261.5 KB with a mean reward of 190.9. Light pruning slightly improves it, reaching a reward of 192.8 at 6% sparsity (245.3 KB). The reward stays at the baseline level up to 16% sparsity (219.9 KB, reward 190.3). Beyond about 50% sparsity the reward drops below 25.
+
+<!-- Figure: Pareto front and optimization history, run 5 -->
+
+**Run 6 – chosen metrics, 5 × 128.** The first attempt (4 objectives, feasibility threshold of 20% time upright) produced no feasible trial, because the baseline itself is upright only 0.4% of the time. That run is therefore not significant. The repeated run uses three objectives (return, whole-episode angle RMSE, memory) and a constraint relative to the baseline: a feasible policy must keep at least 50% of the baseline return. NSGA-III ran 600 trials (population 40, 15 generations). The best pruned policy keeps 89% of the baseline return (169.6) at 16% sparsity (219.5 KB), with an RMSE of 1.482 rad against 1.422 rad for the baseline. The smallest feasible policy keeps 55% of the return at 28% sparsity (187.5 KB).
+
+<!-- Figure: Pareto front and optimization history, run 6 -->
+
+### 2.3 Comparison
+
+<!-- Figure / table: memory reduction vs. performance change across runs 1–6 -->

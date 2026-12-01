@@ -136,8 +136,8 @@ def main():
         args.render = True
 
     env_id = "FurutaPendulum-v0"
-    model_path = "training/logs/ppo_furuta_pendulum"
-    stats_path = "training/logs/vec_normalize.pkl"
+    model_path = "training/logs/2026-11-24_20-27-57/ppo_furuta_pendulum"
+    stats_path = "training/logs/2026-11-24_20-27-57/vec_normalize.pkl"
 
     render_mode = "human" if args.render else None
 
