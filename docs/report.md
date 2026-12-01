@@ -47,6 +47,9 @@ The main part of this report is the search for compact policies. An optimization
 
 The goal is to reduce the memory footprint of a PPO-trained policy while keeping its ability to balance the digital twin. Each trained actor is pruned layer by layer (L1 unstructured pruning, sparsity 0–95% per layer, step 5%) without retraining. Optuna searches the per-layer sparsities as a multi-objective problem, and every candidate is evaluated deterministically on the same 8 start states. The memory footprint counts only the non-zero actor weights and biases (float32) as the ones that are 0 value are conisdered pruned completly and prefore can be removed.
 
+To see the pareto graphs and points interactively we provide the `optuna_studies.db` database in the repository with all the experiments. To run it locally `uvx optuna-dashboard sqlite:///experiments/optuna_studies.db`
+<img src="/docs/images/db.png" alt="figure showing the optuna study previewer" width="50%"/>
+
 | # | Run | Actor | Objectives |
 |---|-----|-------|------------|
 | 1 | `memory_optimization_64` | 3 × 64 | reward, memory |
@@ -62,11 +65,19 @@ Runs 1, 2 and 5 maximize the mean episode reward. Runs 3, 4 and 6 replace the re
 
 **Run 1 – `memory_optimization_64`.** The baseline uses 18 KB with a mean reward of 580. The best Pareto point uses 10.64 KB with a mean reward of 892. Pruning therefore improved the policy and reduced its memory at the same time, without retraining. The pruned policy also balances visibly more stably. The search took about 1 min, while retraining takes about 15 min.
 
-<!-- Figure: Pareto front and optimization history, run 1 -->
+![Alt text describing the figure](/docs/images/memory_optimization_64/pareto_64.png)
+
+![Alt text describing the figure](/docs/images/memory_optimization_64/history.png)
+
+![Alt text describing the figure](/docs/images/memory_optimization_64/importance.png)
 
 **Run 2 – `memory_optimization_128`.** With the updated reward, the baseline is already stable, and no pruned policy exceeds it. Pruning instead trades a small loss in reward for a large memory reduction. The baseline uses 68 KB with a mean reward of 944. A representative Pareto point uses 29.4 KB with a mean reward of 934, so memory drops by 57% for a 1% loss in reward.
 
-<!-- Figure: Pareto front and optimization history, run 2 -->
+![Alt text describing the figure](/docs/images/memory_optimization_128/pareto.png)
+
+![Alt text describing the figure](/docs/images/memory_optimization_128/history.png)
+
+![Alt text describing the figure](/docs/images/memory_optimization_128/importance.png)
 
 **Run 3 – chosen metrics, 3 × 64.** The results are similar to run 1.
 
