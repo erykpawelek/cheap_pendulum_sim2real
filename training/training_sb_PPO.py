@@ -35,6 +35,39 @@ class TopStartCurriculum(BaseCallback):
         self.logger.record("curriculum/top_start_prob", p)
 
 
+class TerminationStats(BaseCallback):
+    """Logs why episodes end (stepper stall, arm limit, time limit) to TensorBoard.
+
+    Episode length below 1000 means a termination; these fractions say which kind.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._reset_counts()
+
+    def _reset_counts(self):
+        self.counts = {"stalled": 0, "arm_limit": 0, "time_limit": 0}
+
+    def _on_step(self) -> bool:
+        for done, info in zip(self.locals["dones"], self.locals["infos"]):
+            if not done:
+                continue
+            if info.get("stalled"):
+                self.counts["stalled"] += 1
+            elif info.get("arm_limit_hit"):
+                self.counts["arm_limit"] += 1
+            else:
+                self.counts["time_limit"] += 1
+        return True
+
+    def _on_rollout_end(self) -> None:
+        total = sum(self.counts.values())
+        if total:
+            for name, n in self.counts.items():
+                self.logger.record(f"episode_end/{name}_frac", n / total)
+        self._reset_counts()
+
+
 class SaveNormStats(BaseCallback):
     """Saves VecNormalize stats whenever EvalCallback finds a new best model.
 
@@ -138,12 +171,13 @@ def main():
         target_kl=0.02,
         policy_kwargs=policy_kwargs,
         verbose=1,
+        tensorboard_log=str(log_dir / "tb"),
         seed=42,
         device="cpu",
     )
 
     print("Starting PPO training process...")
-    model.learn(total_timesteps=TOTAL_TIMESTEPS, callback=[TopStartCurriculum(), eval_callback])
+    model.learn(total_timesteps=TOTAL_TIMESTEPS, callback=[TopStartCurriculum(), TerminationStats(), eval_callback])
     print("Training finished successfully!")
 
     # Save archived copy to timestamped training/logs/ folder
