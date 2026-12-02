@@ -51,7 +51,7 @@ All studies are stored in `experiments/optuna_studies.db`, so the Pareto fronts 
 
 ```bash
 git clone git@github.com:erykpawelek/cheap_pendulum_sim2real.git
-cd cheap_pendulum_sim2real && git checkout feature/evolutionary-optimization
+cd cheap_pendulum_sim2real
 uv sync
 uv run optuna-dashboard sqlite:///experiments/optuna_studies.db
 ```
