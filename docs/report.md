@@ -73,7 +73,7 @@ Runs 1, 2 and 5 maximize the mean episode reward. Runs 3, 4 and 6 replace the re
 
 ### 2.1 Results
 
-**Run 1 – `memory_optimization_64`.** The baseline uses 18 KB with a mean reward of 580. The best sample uses 10.64 KB with a mean reward of 892. Pruning therefore improved the policy and reduced its memory at the same time, without retraining. The pruned policy also balances visibly more stably. The search took about 1 min, while retraining takes about 15 min.
+**Run 1 – `memory_optimization_64`.** The baseline uses 18 KB with a mean reward of 580. The best sample uses 10.64 KB with a mean reward of 892. Pruning therefore improved the policy and reduced its memory at the same time, without retraining. We hypothesize that the 64-width policy is over-parameterized for this task, and that removing its smallest weights acts as a form of regularization: it suppresses noisy connections that degrade the control output. This hypothesis has not been tested. The pruned policy also balances visibly more stably. The search took about 1 min, while retraining takes about 15 min.
 
 ### Pareto graph
 *X axis* - Reward.
@@ -206,7 +206,7 @@ As in runs 1–3, the hidden-to-hidden layer has by far the highest importance f
 
 **Layer importance.** In every run, the hidden-to-hidden layers have the highest importance for the memory objective, for both the reward-based and the metric-based searches, and also for the well-performing 128-width baseline. This is expected: those layers hold most of the actor weights (89% for width 64, 94% for width 128), so their sparsity determines most of the footprint. The memory objective depends only on the layer sizes and sparsities, not on the controller's behaviour.
 
-**Pruning a narrow network to match a wide one.** Runs 1 and 2 use the same depth with different widths. The 128-width baseline reaches a 1.6× higher mean reward than the 64-width baseline. Pruning the 64-width network, without retraining, brings it within 6% of the 128-width baseline at 15.6% of its memory:
+**Pruning a narrow network to match a wide one.** Runs 1 and 2 use the same depth with different widths. The 128-width baseline reaches a 1.6× higher mean reward than the 64-width baseline. Pruning the 64-width network, without retraining, brings it within 6% of the 128-width baseline at 15.6% of its memory. Width is not the only difference between the two models: the 128-width model was also trained with the updated reward function. The comparison therefore reflects both the network width and the training reward.
 
 | Model | Mean reward | Memory footprint (KB) |
 |-------|------------:|----------------------:|
@@ -229,3 +229,7 @@ Pruning reduced the RMSE of the 64-width policy by 56% and its control effort by
 ![history TSU graph](/docs/images/comp_prec_64_128_TSU.png)
 
 ![history rmse graph](/docs/images/comp_prec_64_128.png)
+
+**Deep network (runs 5 and 6).** Pruning did not substantially change the 5 × 128 policy. The best reward rose only from 190.9 to 192.8 (+1%, within evaluation noise), and the reward stayed at the baseline level only up to 16% sparsity. Run 6 kept at most 89% of the baseline return at 16% sparsity. By comparison, the 2-layer networks allowed a 41% (run 1) and 57% (run 2) memory reduction. The 600-trial search took about 16 min, which is comparable to a full retraining (about 15 min). For this model, retraining is therefore the better use of time than pruning. In this experiment the deeper network was also less suited to evolutionary pruning: errors from pruned weights accumulate across more layers, so only light pruning stays feasible. Because the deep baseline was already a weak controller, this result should be confirmed on a well-trained deep network.
+
+**Memory footprint as a lower bound.** All reported footprints count only the non-zero weights (`active_kb`), so they are a lower bound on the real deployment size. Unstructured pruning leaves the zeros scattered inside dense matrices. A sparse storage format must also store an index for every remaining weight, so below about 50% sparsity it is larger than the dense matrix. Unstructured pruning also does not reduce the inference compute or the peak activation memory on standard dense hardware. The reported savings can only be realized with structured pruning (removing whole neurons) or with a sparse inference runtime.

@@ -27,7 +27,7 @@ ENV_ID = "FurutaPendulum-v0"
 MODEL_PATH = "training/logs/2026-11-25_09-00-14/ppo_furuta_pendulum"
 STATS_PATH = "training/logs/2026-11-25_09-00-14/vec_normalize.pkl"
 EVAL_SEEDS = list(range(8))                      # fixed start states for all candidates
-N_TRIALS = 300
+N_TRIALS = 600
 N_JOBS = 4
 INCLUDE_BASELINE_TRIAL = True                    # pins 0% sparsity point on Pareto plot
 
