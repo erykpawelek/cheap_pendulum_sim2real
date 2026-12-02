@@ -61,38 +61,140 @@ To see the pareto graphs and points interactively we provide the `optuna_studies
 
 Runs 1, 2 and 5 maximize the mean episode reward. Runs 3, 4 and 6 replace the reward with chosen control metrics, such as angle RMSE, control effort and time spent upright.
 
-### 2.2 Results
+### 2.1 Results
 
-**Run 1 – `memory_optimization_64`.** The baseline uses 18 KB with a mean reward of 580. The best Pareto point uses 10.64 KB with a mean reward of 892. Pruning therefore improved the policy and reduced its memory at the same time, without retraining. The pruned policy also balances visibly more stably. The search took about 1 min, while retraining takes about 15 min.
+**Run 1 – `memory_optimization_64`.** The baseline uses 18 KB with a mean reward of 580. The best sample uses 10.64 KB with a mean reward of 892. Pruning therefore improved the policy and reduced its memory at the same time, without retraining. The pruned policy also balances visibly more stably. The search took about 1 min, while retraining takes about 15 min.
 
-![Alt text describing the figure](/docs/images/memory_optimization_64/pareto_64.png)
+### Pareto graph
+*X axis* - Reward.
 
-![Alt text describing the figure](/docs/images/memory_optimization_64/history.png)
+*Y axis* - Memory footprint (kB).
 
-![Alt text describing the figure](/docs/images/memory_optimization_64/importance.png)
+As a help to interpretation, the ideal sample should be in bottowm right corner as to maximize the reward and minimize the footprint.
+
+![pareto graph](/docs/images/memory_optimization_64/pareto_64.png)
+
+### Optimization history graph
+showing the sampling progress
+
+![history graph](/docs/images/memory_optimization_64/history.png)
+
+### Hyperparameter importance
+
+The distinguishable difrence in importance of memory footprint hapens in the middle layer of netowrk 
+
+![importance graph](/docs/images/memory_optimization_64/importance.png)
 
 **Run 2 – `memory_optimization_128`.** With the updated reward, the baseline is already stable, and no pruned policy exceeds it. Pruning instead trades a small loss in reward for a large memory reduction. The baseline uses 68 KB with a mean reward of 944. A representative Pareto point uses 29.4 KB with a mean reward of 934, so memory drops by 57% for a 1% loss in reward.
 
-![Alt text describing the figure](/docs/images/memory_optimization_128/pareto.png)
+### Pareto graph
+*X axis* - Reward.
 
-![Alt text describing the figure](/docs/images/memory_optimization_128/history.png)
+*Y axis* - Memory footprint (kB).
 
-![Alt text describing the figure](/docs/images/memory_optimization_128/importance.png)
+As a help to interpretation, the ideal sample should be in bottowm right corner as to maximize the reward and minimize the footprint.
+
+![pareto graph](/docs/images/memory_optimization_128/pareto.png)
+
+### Optimization history graph
+showing the sampling progress
+
+![history graph](/docs/images/memory_optimization_128/history.png)
+
+### Optimization history graph
+showing the sampling progress
+
+![importance graph](/docs/images/memory_optimization_128/importance.png)
+
+### Hyperparameter importance
+
+Simillarly to the previous run, the distinguishable difrence in importance of memory footprint hapens in the middle layer of netowrk 
 
 **Run 3 – chosen metrics, 3 × 64.** The results are similar to run 1.
 
+### Pareto graph 1
+*X axis* - Whole-Episode RMSE (rad).
+
+*Y axis* - Memory footprint (kB).
+
+As a help to interpretation, the ideal sample should be in bottowm left corner as to minimize the RMSE and minimize the footprint.
+
+![pareto graph](/docs/images/choosen_precise_metrics_64/pareto_rmse.png)
+
+### Pareto graph 2
+*X axis* - Time Spent Upright (%).
+
+*Y axis* - Memory footprint (kB).
+
+As a help to interpretation, the ideal sample should be in bottowm right corner as to maximize the Time spent Upright and minimize the footprint.
+
+![pareto graph](/docs/images/choosen_precise_metrics_64/pareto_TSU.png)
+
+
+### Optimization history graph
+showing the sampling progress of the RMSE and TSU
+
+![history graph](/docs/images/choosen_precise_metrics_64/history_rmse.png)
+
+![history graph](/docs/images/choosen_precise_metrics_64/history_TSU.png)
+
+### Hyperparameter importance
+
+Simillarly to the run 1 and run 2, the distinguishable difrence in importance of memory footprint hapens in the middle layer of netowrk 
+
+
+![importance graph](/docs/images/choosen_precise_metrics_64/importance.png)
+
 **Run 4 – chosen metrics, 3 × 128.** The results are similar to run 2.
 
-<!-- Figure: Pareto fronts, runs 3 and 4 -->
+### Pareto graph 1
+*X axis* - Whole-Episode RMSE (rad).
+
+*Y axis* - Memory footprint (kB).
+
+As a help to interpretation, the ideal sample should be in bottowm left corner as to minimize the RMSE and minimize the footprint.
+
+![pareto graph](/docs/images/choosen_precise_metrics_128/pareto_rmse.png)
+
+### Pareto graph 2
+*X axis* - Time Spent Upright (%).
+
+*Y axis* - Memory footprint (kB).
+
+As a help to interpretation, the ideal sample should be in bottowm right corner as to maximize the Time spent Upright and minimize the footprint.
+
+![pareto graph](/docs/images/choosen_precise_metrics_128/pareto_TSU.png)
+
+
+### Optimization history graph
+showing the sampling progress of the RMSE and TSU
+
+![history graph](/docs/images/choosen_precise_metrics_128/history_TSU.png)
+
+![history graph](/docs/images/choosen_precise_metrics_128/history_rmse.png)
+
+### Hyperparameter importance
+
+The same as in the run 1, run 2 and run 3, the distinguishable difrence in importance of memory footprint hapens in the middle layer of netowrk 
+
+![importance graph](/docs/images/choosen_precise_metrics_128/importance.png)
+
 
 **Run 5 – `deep_model_optimization`.** The deep baseline is a weak controller: it uses 261.5 KB with a mean reward of 190.9. Light pruning slightly improves it, reaching a reward of 192.8 at 6% sparsity (245.3 KB). The reward stays at the baseline level up to 16% sparsity (219.9 KB, reward 190.3). Beyond about 50% sparsity the reward drops below 25.
 
-<!-- Figure: Pareto front and optimization history, run 5 -->
+![pareto graph](/docs/images/deep_model_optimization/pareto.png)
+
+![history graph](/docs/images/deep_model_optimization/history.png)
+
+![importance graph](/docs/images/deep_model_optimization/importance.png)
+
+
+
 
 **Run 6 – chosen metrics, 5 × 128.** The first attempt (4 objectives, feasibility threshold of 20% time upright) produced no feasible trial, because the baseline itself is upright only 0.4% of the time. That run is therefore not significant. The repeated run uses three objectives (return, whole-episode angle RMSE, memory) and a constraint relative to the baseline: a feasible policy must keep at least 50% of the baseline return. NSGA-III ran 600 trials (population 40, 15 generations). The best pruned policy keeps 89% of the baseline return (169.6) at 16% sparsity (219.5 KB), with an RMSE of 1.482 rad against 1.422 rad for the baseline. The smallest feasible policy keeps 55% of the return at 28% sparsity (187.5 KB).
 
-<!-- Figure: Pareto front and optimization history, run 6 -->
 
-### 2.3 Comparison
+
+### 2.3 Conclusions
 
 <!-- Figure / table: memory reduction vs. performance change across runs 1–6 -->
