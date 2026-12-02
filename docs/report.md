@@ -45,17 +45,27 @@ The main part of this report is the search for compact policies. An optimization
 
 ## 2. Evolutionary optimization of memory footprint and success metrics
 
-The goal is to reduce the memory footprint of a PPO-trained policy while keeping its ability to balance the digital twin. Each trained actor is pruned layer by layer (L1 unstructured pruning, sparsity 0–95% per layer, step 5%) without retraining. Optuna searches the per-layer sparsities as a multi-objective problem, and every candidate is evaluated deterministically on the same 8 start states. The memory footprint counts only the non-zero actor weights and biases (float32) as the ones that are 0 value are conisdered pruned completly and prefore can be removed.
+The goal is to reduce the memory footprint of a PPO-trained policy while keeping its ability to balance the digital twin. Each trained actor is pruned layer by layer (L1 unstructured pruning, sparsity 0–95% per layer, step 5%) without retraining. Optuna searches the per-layer sparsities as a multi-objective problem, and every candidate is evaluated deterministically on the same 8 start states. The memory footprint counts only the non-zero actor weights and biases (float32); zero-valued weights are considered fully pruned and can therefore be removed.
 
-To see the pareto graphs and points interactively we provide the `optuna_studies.db` database in the repository with all the experiments. To run it locally `uvx optuna-dashboard sqlite:///experiments/optuna_studies.db`
+All studies are stored in `experiments/optuna_studies.db`, so the Pareto fronts and individual trials can be explored interactively with Optuna Dashboard:
+
+```bash
+git clone git@github.com:erykpawelek/cheap_pendulum_sim2real.git
+cd cheap_pendulum_sim2real && git checkout feature/evolutionary-optimization
+uv sync
+uv run optuna-dashboard sqlite:///experiments/optuna_studies.db
+```
+
+The dashboard is then available at http://127.0.0.1:8080.
+
 <img src="/docs/images/db.png" alt="figure showing the optuna study previewer" width="80%"/>
 
 | # | Run | Actor | Objectives |
 |---|-----|-------|------------|
-| 1 | `memory_optimization_64` | 3 × 64 | reward, memory |
-| 2 | `memory_optimization_128` | 3 × 128, updated reward | reward, memory |
-| 3 | `choosen_precise_metrics_64_4obj_nsga` | 3 × 64 (baseline of run 1) | control metrics, memory |
-| 4 | `choosen_precise_metrics_128_4obj_nsga` | 3 × 128 (baseline of run 2) | control metrics, memory |
+| 1 | `memory_optimization_64` | 2 × 64 | reward, memory |
+| 2 | `memory_optimization_128` | 2 × 128, updated reward | reward, memory |
+| 3 | `choosen_precise_metrics_64_4obj_nsga3` | 2 × 64 (baseline of run 1) | control metrics, memory |
+| 4 | `choosen_precise_metrics_128_4obj_nsga3` | 2 × 128 (baseline of run 2) | control metrics, memory |
 | 5 | `deep_model_optimization` | 5 × 128 | reward, memory |
 | 6 | `deep_model_optimization_precise_metrics_3obj_nsga3` | 5 × 128 (baseline of run 5) | return, RMSE, memory |
 
@@ -70,18 +80,18 @@ Runs 1, 2 and 5 maximize the mean episode reward. Runs 3, 4 and 6 replace the re
 
 *Y axis* - Memory footprint (kB).
 
-As a help to interpretation, the ideal sample should be in bottowm right corner as to maximize the reward and minimize the footprint.
+The ideal point lies in the bottom-right corner: maximum reward at minimum footprint.
 
 ![pareto graph](/docs/images/memory_optimization_64/pareto_64.png)
 
 ### Optimization history graph
-showing the sampling progress
+Objective values of each trial, in sampling order.
 
 ![history graph](/docs/images/memory_optimization_64/history.png)
 
 ### Hyperparameter importance
 
-The distinguishable difrence in importance of memory footprint hapens in the middle layer of netowrk 
+For the memory footprint, the hidden-to-hidden layer has by far the highest importance.
 
 ![importance graph](/docs/images/memory_optimization_64/importance.png)
 
@@ -92,23 +102,20 @@ The distinguishable difrence in importance of memory footprint hapens in the mid
 
 *Y axis* - Memory footprint (kB).
 
-As a help to interpretation, the ideal sample should be in bottowm right corner as to maximize the reward and minimize the footprint.
+The ideal point lies in the bottom-right corner: maximum reward at minimum footprint.
 
 ![pareto graph](/docs/images/memory_optimization_128/pareto.png)
 
 ### Optimization history graph
-showing the sampling progress
+Objective values of each trial, in sampling order.
 
 ![history graph](/docs/images/memory_optimization_128/history.png)
 
-### Optimization history graph
-showing the sampling progress
-
-![importance graph](/docs/images/memory_optimization_128/importance.png)
-
 ### Hyperparameter importance
 
-Simillarly to the previous run, the distinguishable difrence in importance of memory footprint hapens in the middle layer of netowrk 
+As in run 1, the hidden-to-hidden layer has by far the highest importance for the memory footprint.
+
+![importance graph](/docs/images/memory_optimization_128/importance.png)
 
 **Run 3 – chosen metrics, 3 × 64.** The results are similar to run 1.
 
@@ -117,7 +124,7 @@ Simillarly to the previous run, the distinguishable difrence in importance of me
 
 *Y axis* - Memory footprint (kB).
 
-As a help to interpretation, the ideal sample should be in bottowm left corner as to minimize the RMSE and minimize the footprint.
+The ideal point lies in the bottom-left corner: minimum RMSE at minimum footprint.
 
 ![pareto graph](/docs/images/choosen_precise_metrics_64/pareto_rmse.png)
 
@@ -126,13 +133,13 @@ As a help to interpretation, the ideal sample should be in bottowm left corner a
 
 *Y axis* - Memory footprint (kB).
 
-As a help to interpretation, the ideal sample should be in bottowm right corner as to maximize the Time spent Upright and minimize the footprint.
+The ideal point lies in the bottom-right corner: maximum time upright at minimum footprint.
 
 ![pareto graph](/docs/images/choosen_precise_metrics_64/pareto_TSU.png)
 
 
 ### Optimization history graph
-showing the sampling progress of the RMSE and TSU
+RMSE and time spent upright of each trial, in sampling order.
 
 ![history graph](/docs/images/choosen_precise_metrics_64/history_rmse.png)
 
@@ -140,7 +147,7 @@ showing the sampling progress of the RMSE and TSU
 
 ### Hyperparameter importance
 
-Simillarly to the run 1 and run 2, the distinguishable difrence in importance of memory footprint hapens in the middle layer of netowrk 
+As in runs 1 and 2, the hidden-to-hidden layer has by far the highest importance for the memory footprint.
 
 
 ![importance graph](/docs/images/choosen_precise_metrics_64/importance.png)
@@ -152,7 +159,7 @@ Simillarly to the run 1 and run 2, the distinguishable difrence in importance of
 
 *Y axis* - Memory footprint (kB).
 
-As a help to interpretation, the ideal sample should be in bottowm left corner as to minimize the RMSE and minimize the footprint.
+The ideal point lies in the bottom-left corner: minimum RMSE at minimum footprint.
 
 ![pareto graph](/docs/images/choosen_precise_metrics_128/pareto_rmse.png)
 
@@ -161,13 +168,13 @@ As a help to interpretation, the ideal sample should be in bottowm left corner a
 
 *Y axis* - Memory footprint (kB).
 
-As a help to interpretation, the ideal sample should be in bottowm right corner as to maximize the Time spent Upright and minimize the footprint.
+The ideal point lies in the bottom-right corner: maximum time upright at minimum footprint.
 
 ![pareto graph](/docs/images/choosen_precise_metrics_128/pareto_TSU.png)
 
 
 ### Optimization history graph
-showing the sampling progress of the RMSE and TSU
+RMSE and time spent upright of each trial, in sampling order.
 
 ![history graph](/docs/images/choosen_precise_metrics_128/history_TSU.png)
 
@@ -175,7 +182,7 @@ showing the sampling progress of the RMSE and TSU
 
 ### Hyperparameter importance
 
-The same as in the run 1, run 2 and run 3, the distinguishable difrence in importance of memory footprint hapens in the middle layer of netowrk 
+As in runs 1–3, the hidden-to-hidden layer has by far the highest importance for the memory footprint.
 
 ![importance graph](/docs/images/choosen_precise_metrics_128/importance.png)
 
@@ -195,6 +202,30 @@ The same as in the run 1, run 2 and run 3, the distinguishable difrence in impor
 
 
 
-### 2.3 Conclusions
+### 2.2 Conclusions
 
-<!-- Figure / table: memory reduction vs. performance change across runs 1–6 -->
+**Layer importance.** In every run, the hidden-to-hidden layers have the highest importance for the memory objective, for both the reward-based and the metric-based searches, and also for the well-performing 128-width baseline. This is expected: those layers hold most of the actor weights (89% for width 64, 94% for width 128), so their sparsity determines most of the footprint. The memory objective depends only on the layer sizes and sparsities, not on the controller's behaviour.
+
+**Pruning a narrow network to match a wide one.** Runs 1 and 2 use the same depth with different widths. The 128-width baseline reaches a 1.6× higher mean reward than the 64-width baseline. Pruning the 64-width network, without retraining, brings it within 6% of the 128-width baseline at 15.6% of its memory:
+
+| Model | Mean reward | Memory footprint (KB) |
+|-------|------------:|----------------------:|
+| Width 128, baseline | 944.8 | 68.0 |
+| Width 64, baseline | 580.2 | 18.0 |
+| Width 64, pruned (best Pareto point) | 892.0 | 10.64 |
+
+![reward graph](/docs/images/comp_64_128.png)
+
+**Same effect with control metrics.** Runs 3 and 4 repeat this comparison with control metrics as objectives, and the effect persists. The pruned 64-width policy below (trial 150) is the best feasible trial of run 3 for both time upright and RMSE:
+
+| Model | Whole-episode RMSE (rad) | Control effort ((rad/s)²·s) | Time spent upright (%) | Memory footprint (KB) |
+|-------|------:|------:|------:|------:|
+| Width 128, baseline | 0.280 | 9.15 | 95.88 | 68.0 |
+| Width 64, baseline | 0.760 | 34.35 | 63.37 | 18.0 |
+| Width 64, pruned (trial 150) | 0.332 | 14.90 | 93.66 | 15.2 |
+
+Pruning reduced the RMSE of the 64-width policy by 56% and its control effort by 57%, and raised its time upright by 30 percentage points, while using 22% of the 128-width model's memory.
+
+![history TSU graph](/docs/images/comp_prec_64_128_TSU.png)
+
+![history rmse graph](/docs/images/comp_prec_64_128.png)
