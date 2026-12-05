@@ -26,7 +26,7 @@ ARM_VEL_COEF = 0.005
 COMMAND_COEF = 0.002
 # Penalty on the change of the motor command between control steps (jitter / commanded
 # acceleration). 0.02 is an untuned starting point: a 3 rad/s jump scales the reward by ~0.84.
-ACTION_RATE_COEF = 0.05
+ACTION_RATE_COEF = 0.09
 
 # ---- Episode limits and reset distribution ---------------------------------
 ARM_LIMIT = 2 * np.pi        # [rad] episode terminates when |arm angle| exceeds this

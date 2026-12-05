@@ -13,7 +13,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 import simulation.envs
 
 
-TOTAL_TIMESTEPS = 1_000_000
+TOTAL_TIMESTEPS = 1_500_000
 ACTION_DELAY = 1           # fixed action delay in control samples (1 sample = 20 ms)
 TOP_START_P0 = 0.5         # share of episodes starting near upright at the beginning
 TOP_START_P1 = 0.15        # ... and after the anneal (kept > 0 to keep practicing the catch)
