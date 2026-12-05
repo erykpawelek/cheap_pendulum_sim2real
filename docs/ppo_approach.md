@@ -106,8 +106,12 @@ for the pendulum angle $\theta$:
 
 | Probability | Initial pendulum angle $\theta$ | Purpose |
 | --- | --- | --- |
-| 50% | $\pi \pm 0.3$ rad (near upright) | learn braking + balancing quickly |
-| 50% | $\mathrm{Uniform}[-\pi, \pi]$ | learn the full swing-up trajectory |
+| `top_start_prob` (0.5 → 0.15, linear over the first 500k steps) | $\pi \pm 0.3$ rad (near upright) | learn braking + balancing quickly, then mostly swing-up |
+| 70% of the rest | $\approx 0$ (hanging at rest, the real start) | learn the real swing-up |
+| 30% of the rest | $\mathrm{Uniform}[-\pi, \pi]$ | variety in the swing-up trajectory |
+
+The probability is lowered during training by the `TopStartCurriculum` callback.
+The action delay is fixed at 1 control sample (20 ms).
 
 The stepper's magnetic-field angle is synchronised to the starting arm angle
 (`stepper.reset(initial_theta=qpos[0])`).
@@ -244,8 +248,9 @@ $$
 
 | Artifact | Path |
 | --- | --- |
-| PPO policy | `training/logs/ppo_furuta_pendulum.zip` |
-| Normalisation stats | `training/logs/vec_normalize.pkl` |
+| PPO policy (latest) | `models/ppo_furuta_pendulum.zip` |
+| Normalisation stats (latest) | `models/vec_normalize.pkl` |
+| Archived run | `training/logs/<YYYY-MM-DD_HH-MM-SS>/` (same two files) |
 
 ### 3.8 Evaluation
 

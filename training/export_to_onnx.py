@@ -134,19 +134,19 @@ def main() -> None:
     parser.add_argument(
         "--model",
         type=Path,
-        default=Path("training/logs/ppo_furuta_pendulum.zip"),
+        default=Path("models/ppo_furuta_pendulum.zip"),
         help="Path to the saved SB3 PPO .zip archive.",
     )
     parser.add_argument(
         "--stats",
         type=Path,
-        default=Path("training/logs/vec_normalize.pkl"),
+        default=Path("models/vec_normalize.pkl"),
         help="Path to the saved VecNormalize .pkl file.",
     )
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("training/logs/furuta_policy.onnx"),
+        default=Path("models/furuta_policy.onnx"),
         help="Destination path for the exported .onnx file.",
     )
     args = parser.parse_args()

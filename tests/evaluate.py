@@ -1,360 +1,268 @@
 import argparse
 import csv
+import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
-import time
-import numpy as np
+
 import gymnasium as gym
+import numpy as np
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-import simulation.envs
+import simulation.envs  # noqa: F401  (registers FurutaPendulum-v0)
+
+ENV_ID = "FurutaPendulum-v0"
+LATEST_DIR = Path("models")        # latest training run (written by training_sb_PPO.py)
+RUNS_DIR = Path("training/logs")   # archived runs, one <YYYY-MM-DD_HH-MM-SS> folder each
+
+BALANCE_ANGLE_TOL = 0.20  # rad from upright (~11.5 deg)
+BALANCE_VEL_TOL = 1.0     # rad/s max pendulum speed to count as "settled"
+SETTLE_SECONDS = 1.0      # must hold upright this long to count as success
+
+COLUMNS = [
+    "episode", "success", "stalled", "return", "settling_time_s",
+    "upright_ratio_pct", "rmse_total_rad", "rmse_dynamic_rad",
+    "rmse_balanced_rad", "iae_total_rad_s", "control_effort",
+]
 
 
+# ---- CLI --------------------------------------------------------------------
 def parse_args():
-    """Parses command-line arguments for flexible evaluation modes and CSV logging."""
-    parser = argparse.ArgumentParser(
-        description="Evaluate trained PPO controller on FurutaPendulum-v0."
-    )
-    parser.add_argument(
-        "--episodes",
-        type=int,
-        default=100,
-        help="Number of inference episodes to run (ignored if --infinite is set).",
-    )
-    parser.add_argument(
-        "--render",
-        action="store_true",
-        help="Enable real-time 3D MuJoCo visualization during evaluation.",
-    )
-    parser.add_argument(
-        "--infinite",
-        action="store_true",
-        help="Run infinite real-time visual loop without episode limit (forces --render).",
-    )
-    parser.add_argument(
-        "--no-metrics",
-        action="store_true",
-        help="Disable metric calculation, summary table, and CSV saving.",
-    )
-    parser.add_argument(
-        "--csv-dir",
-        type=str,
-        default="training/logs",
-        help="Directory where evaluation CSV log files will be saved.",
-    )
-    return parser.parse_args()
+    p = argparse.ArgumentParser(description="Evaluate trained PPO controller on FurutaPendulum-v0.")
+    p.add_argument("--episodes", type=int, default=100,
+                   help="Number of episodes (ignored with --infinite).")
+    p.add_argument("--render", action="store_true", help="Real-time 3D MuJoCo visualization.")
+    p.add_argument("--infinite", action="store_true",
+                   help="Run without episode limit (forces --render).")
+    p.add_argument("--no-metrics", action="store_true",
+                   help="Skip metric calculation, summary table and CSV.")
+    p.add_argument("--top-start-prob", type=float, default=0.0,
+                   help="Probability of starting near upright. Default 0 = realistic start "
+                        "(hanging at rest, sometimes random angle).")
+    p.add_argument("--run", type=str, default=None,
+                   help="Archived run folder name in training/logs/ (e.g. 2026-11-28_16-32-10). "
+                        "Default: latest model in models/.")
+    p.add_argument("--csv-dir", type=str, default="training/logs",
+                   help="Directory for the evaluation CSV.")
+    p.add_argument("--delay-steps", type=int, default=0,
+                   help="Delay the action reaching the motor by N control samples "
+                        "(1 sample = 1 control period = 20 ms at 50 Hz).")
+    args = p.parse_args()
+    if args.infinite:
+        args.render = True
+    if args.delay_steps < 0:
+        p.error("--delay-steps must be >= 0")
+    return args
 
 
-def warmup_window(eval_env, frames=45):
+# ---- Setup ------------------------------------------------------------------
+def load_policy(render, run, top_start_prob):
+    """Builds the normalized vec env and loads the PPO policy (frozen stats).
+
+    Returns (env, model, model_path).
+    """
+    model_dir = RUNS_DIR / run if run else LATEST_DIR
+    model_path = model_dir / "ppo_furuta_pendulum"
+    stats_path = model_dir / "vec_normalize.pkl"
+    for f in (model_path.with_suffix(".zip"), stats_path):
+        if not f.exists():
+            raise FileNotFoundError(f"'{f}' not found. Train the model first or check --run.")
+
+    # Env-internal delay is off: evaluation delay is set explicitly by --delay-steps
+    env = DummyVecEnv([lambda: gym.make(ENV_ID, render_mode="human" if render else None,
+                                        action_delay=0, top_start_prob=top_start_prob)])
+    env = VecNormalize.load(str(stats_path), env)
+    env.training = False
+    env.norm_reward = False
+    return env, PPO.load(str(model_path), env=env, device="cpu"), model_path
+
+
+def warmup_window(env, frames):
     """Pumps OS window events without stepping physics to prevent initial visual stutter."""
     for _ in range(frames):
-        eval_env.render()
+        env.render()
         time.sleep(1.0 / 60.0)
 
 
-def save_metrics_to_csv(episode_rows, results, csv_dir):
-    """Saves per-episode metrics and summary statistics (MEAN, STD) to a timestamped CSV file."""
-    log_dir = Path(csv_dir)
-    log_dir.mkdir(parents=True, exist_ok=True)
+# ---- One episode ------------------------------------------------------------
+def run_episode(env, model, obs, dt, delay_steps, render, collect):
+    """Runs one episode, returns (metrics dict | None, next obs).
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    csv_path = log_dir / f"eval_metrics_{timestamp}.csv"
+    Delay model: the action computed at sample k reaches the motor at sample k + delay_steps.
+    The motor holds zero velocity command until the first delayed action arrives.
+    """
+    pending = deque([np.zeros((1, 1), np.float32)] * delay_steps)  # actions "in flight"
+    min_settled = int(SETTLE_SECONDS / dt)
 
-    fieldnames = [
-        "episode",
-        "success",
-        "stalled",
-        "return",
-        "settling_time_s",
-        "upright_ratio_pct",
-        "rmse_total_rad",
-        "rmse_dynamic_rad",
-        "rmse_balanced_rad",
-        "iae_total_rad_s",
-        "control_effort",
-    ]
+    steps = settled_streak = upright_steps = 0
+    settling_step = None
+    stalled = False
+    ret = iae = effort = 0.0
+    errs, dyn_errs, bal_errs = [], [], []
 
-    with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
+    done = [False]
+    while not done[0]:
+        t0 = time.perf_counter()
 
-        # Write individual episode rows
-        for row in episode_rows:
-            writer.writerow(row)
+        action, _ = model.predict(obs, deterministic=True)
+        pending.append(action)
+        applied = pending.popleft()  # with delay_steps=0 this is the action just computed
+        obs, reward, done, info = env.step(applied)
 
-        # Write aggregated summary rows (MEAN and STD) at the bottom
-        if episode_rows:
-            n_eps = len(episode_rows)
-            sr = (results["successes"] / n_eps) * 100.0
-            stall_rate = (results["stalls"] / n_eps) * 100.0
-            mean_settle = (
-                f"{np.mean(results['settling_times']):.4f}"
-                if results["settling_times"]
-                else "NaN"
-            )
-            std_settle = (
-                f"{np.std(results['settling_times']):.4f}"
-                if results["settling_times"]
-                else "NaN"
-            )
+        if collect:
+            # Metrics use the ideal state, not the noisy encoder reading the policy sees
+            sin_th, cos_th, pend_vel = env.envs[0].unwrapped._get_obs()[:3]
+            err = abs(np.arctan2(sin_th, -cos_th))  # deviation from upright pi, [0, pi]
+            u = float(np.ravel(applied)[0])
 
-            writer.writerow({
-                "episode": "MEAN",
-                "success": f"{sr:.2f}%",
-                "stalled": f"{stall_rate:.2f}%",
-                "return": f"{np.mean(results['returns']):.4f}",
-                "settling_time_s": mean_settle,
-                "upright_ratio_pct": f"{np.mean(results['upright_ratios']):.2f}",
-                "rmse_total_rad": f"{np.mean(results['rmse_total']):.4f}",
-                "rmse_dynamic_rad": f"{np.mean(results['rmse_Dynamic']):.4f}",
-                "rmse_balanced_rad": f"{np.mean(results['rmse_balanced']):.4f}",
-                "iae_total_rad_s": f"{np.mean(results['iae_total']):.4f}",
-                "control_effort": f"{np.mean(results['control_effort']):.4f}",
-            })
+            steps += 1
+            ret += float(reward[0])
+            errs.append(err ** 2)
+            iae += err * dt
+            effort += u ** 2 * dt
 
-            writer.writerow({
-                "episode": "STD",
-                "success": "-",
-                "stalled": "-",
-                "return": f"{np.std(results['returns']):.4f}",
-                "settling_time_s": std_settle,
-                "upright_ratio_pct": f"{np.std(results['upright_ratios']):.2f}",
-                "rmse_total_rad": f"{np.std(results['rmse_total']):.4f}",
-                "rmse_dynamic_rad": f"{np.std(results['rmse_Dynamic']):.4f}",
-                "rmse_balanced_rad": f"{np.std(results['rmse_balanced']):.4f}",
-                "iae_total_rad_s": f"{np.std(results['iae_total']):.4f}",
-                "control_effort": f"{np.std(results['control_effort']):.4f}",
-            })
+            if err < BALANCE_ANGLE_TOL:
+                upright_steps += 1
+                bal_errs.append(err ** 2)
+            else:
+                dyn_errs.append(err ** 2)
 
-    return csv_path
+            if err < BALANCE_ANGLE_TOL and abs(pend_vel) < BALANCE_VEL_TOL:
+                settled_streak += 1
+                if settled_streak >= min_settled and settling_step is None:
+                    settling_step = steps - min_settled + 1
+            else:
+                settled_streak = 0
+
+            # Stall flag, or early termination before the time limit
+            if info[0].get("stalled", False) or (done[0] and not info[0].get("TimeLimit.truncated", False)):
+                stalled = True
+
+        if render:  # real-time sync
+            time.sleep(max(0.0, dt - (time.perf_counter() - t0)))
+
+    obs = env.reset()
+    if not collect or steps == 0:
+        return None, obs
+
+    settle_time = settling_step * dt if settling_step is not None else float("nan")
+    return {
+        "success": int(settling_step is not None and not stalled),
+        "stalled": int(stalled),
+        "return": ret,
+        "settling_time_s": settle_time,
+        "upright_ratio_pct": 100.0 * upright_steps / steps,
+        "rmse_total_rad": float(np.sqrt(np.mean(errs))),
+        "rmse_dynamic_rad": float(np.sqrt(np.mean(dyn_errs))) if dyn_errs else 0.0,
+        "rmse_balanced_rad": float(np.sqrt(np.mean(bal_errs))) if bal_errs else np.pi,
+        "iae_total_rad_s": iae,
+        "control_effort": effort,
+    }, obs
 
 
+# ---- Reporting --------------------------------------------------------------
+def mean_std(rows, key):
+    """Mean/std of a column, ignoring NaN (settling time exists only for successes)."""
+    v = np.array([r[key] for r in rows], dtype=float)
+    v = v[~np.isnan(v)]
+    return (v.mean(), v.std()) if v.size else (float("nan"), float("nan"))
+
+
+def print_report(rows, wall_elapsed, delay_steps, dt):
+    n = len(rows)
+    m = lambda k: mean_std(rows, k)  # noqa: E731
+    ret_m, ret_s = m("return")
+    ts_m, ts_s = m("settling_time_s")
+
+    print("\n" + "=" * 65)
+    print(f" FURUTA PENDULUM BENCHMARK REPORT ({n} EPISODES in {wall_elapsed:.2f}s)")
+    print(f" Action delay: {delay_steps} sample(s) = {delay_steps * dt * 1000:.0f} ms")
+    print("=" * 65)
+    print(f" Success Rate (Settled >= 1s) : {100.0 * sum(r['success'] for r in rows) / n:6.1f} %")
+    print(f" Stepper Motor Stall Rate     : {100.0 * sum(r['stalled'] for r in rows) / n:6.1f} %")
+    print(f" Mean Episode Return          : {ret_m:6.2f} +/- {ret_s:.2f}")
+    print("-" * 65)
+    print(" 1. DYNAMIC PHASE (SWING-UP):")
+    print(f"    Settling Time (T_s)       : {ts_m:6.2f} s   +/- {ts_s:.2f} s")
+    print(f"    Dynamic Phase RMSE        : {m('rmse_dynamic_rad')[0]:6.3f} rad")
+    print("-" * 65)
+    print(" 2. FULL EPISODE & STABILIZATION:")
+    print(f"    Time Spent Upright (<11°) : {m('upright_ratio_pct')[0]:6.1f} %")
+    print(f"    Whole-Episode Angle RMSE  : {m('rmse_total_rad')[0]:6.3f} rad")
+    print(f"    Balanced Zone Angle RMSE  : {m('rmse_balanced_rad')[0]:6.3f} rad")
+    print(f"    Integral Abs Error (IAE)  : {m('iae_total_rad_s')[0]:6.2f} rad*s")
+    print(f"    Control Effort (int u^2)  : {m('control_effort')[0]:6.2f} (rad/s)^2*s")
+    print("=" * 65)
+
+
+def save_csv(rows, csv_dir, delay_steps):
+    """Writes per-episode rows plus MEAN and STD rows to a timestamped CSV."""
+    out_dir = Path(csv_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    path = out_dir / f"eval_metrics_delay{delay_steps}_{stamp}.csv"
+
+    n = len(rows)
+    fmt = lambda x: "NaN" if np.isnan(x) else f"{x:.4f}"  # noqa: E731
+    stat = {"MEAN": lambda k: fmt(mean_std(rows, k)[0]), "STD": lambda k: fmt(mean_std(rows, k)[1])}
+
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w.writeheader()
+        for i, r in enumerate(rows, 1):
+            w.writerow({"episode": i, **{k: (fmt(r[k]) if isinstance(r[k], float) else r[k])
+                                         for k in COLUMNS[1:]}})
+        for label, fn in stat.items():
+            row = {"episode": label, **{k: fn(k) for k in COLUMNS[3:]}}
+            row["success"] = f"{100.0 * sum(r['success'] for r in rows) / n:.2f}%" if label == "MEAN" else "-"
+            row["stalled"] = f"{100.0 * sum(r['stalled'] for r in rows) / n:.2f}%" if label == "MEAN" else "-"
+            w.writerow(row)
+    return path
+
+
+# ---- Main -------------------------------------------------------------------
 def main():
     args = parse_args()
-    if args.infinite:
-        args.render = True
+    collect = not args.no_metrics
 
-    env_id = "FurutaPendulum-v0"
-    model_path = "training/logs/2026-11-24_20-27-57/ppo_furuta_pendulum"
-    stats_path = "training/logs/2026-11-24_20-27-57/vec_normalize.pkl"
+    env, model, model_path = load_policy(args.render, args.run, args.top_start_prob)
+    u = env.envs[0].unwrapped
+    dt = u.model.opt.timestep * u.frame_skip  # control period: 0.5 ms * 40 = 20 ms
+    print(f"Loaded '{model_path}.zip' | dt = {dt}s | Render: {args.render} | "
+          f"Infinite: {args.infinite} | Delay: {args.delay_steps} sample(s)")
 
-    render_mode = "human" if args.render else None
-
-    # Initialize vectorized environment with dynamic render_mode
-    eval_env = DummyVecEnv([lambda: gym.make(env_id, render_mode=render_mode)])
-
-    try:
-        eval_env = VecNormalize.load(stats_path, eval_env)
-    except FileNotFoundError:
-        raise FileNotFoundError(
-            f"Normalization file '{stats_path}' not found. Train the model first."
-        )
-
-    # Freeze normalization statistics during inference
-    eval_env.training = False
-    eval_env.norm_reward = False
-
-    try:
-        model = PPO.load(model_path, env=eval_env)
-    except FileNotFoundError:
-        raise FileNotFoundError(f"Model file '{model_path}.zip' not found.")
-
-    # Extract physics timestep (dt) from the unwrapped MuJoCo environment
-    try:
-        dt = eval_env.envs[0].unwrapped.dt
-    except AttributeError:
-        dt = 0.02
-
-    # Thresholds for Furuta Pendulum benchmark metrics
-    balance_angle_tol = 0.20      # ~11.5 deg from upright (pi)
-    balance_vel_tol = 1.0         # rad/s max velocity to consider "settled"
-    min_settled_steps = int(1.0 / dt)  # Must hold upright for at least 1.0 simulated second
-
-    print(f"Loaded '{model_path}.zip' | dt = {dt}s | Render: {args.render} | Infinite: {args.infinite}")
-
-    obs = eval_env.reset()
+    obs = env.reset()
     if args.render:
         print("Warming up OpenGL window...")
-        warmup_window(eval_env, frames=60)
+        warmup_window(env, 60)
 
-    # Storage for aggregated benchmark metrics across episodes
-    results = {
-        "returns": [],
-        "rmse_total": [],
-        "rmse_Dynamic": [],
-        "rmse_balanced": [],
-        "iae_total": [],
-        "control_effort": [],
-        "settling_times": [],
-        "upright_ratios": [],
-        "successes": 0,
-        "stalls": 0,
-    }
-    episode_rows = []
-
-    ep_idx = 0
+    rows = []
+    ep = 0
     wall_start = time.perf_counter()
-
     try:
-        while True:
-            # Variables for single episode tracking
-            ep_return = 0.0
-            ep_steps = 0
-            settled_streak = 0
-            settling_step = None
-            stalled_in_ep = False
-
-            angle_errors_sq = []
-            dynamic_errors_sq = []
-            balanced_errors_sq = []
-            iae_accum = 0.0
-            effort_accum = 0.0
-            upright_steps = 0
-
-            done = [False]
-            while not done[0]:
-                step_start = time.perf_counter()
-
-                # Query Actor network in deterministic mode
-                action, _ = model.predict(obs, deterministic=True)
-                obs, reward, done, info = eval_env.step(action)
-
-                if not args.no_metrics:
-                    # Retrieve raw unnormalized observations: [sin, cos, pend_vel, arm_pos, arm_vel]
-                    raw_obs = eval_env.get_original_obs()[0]
-                    sin_th, cos_th, pend_vel = raw_obs[0], raw_obs[1], raw_obs[2]
-
-                    # Compute exact angular deviation from upright pi in range [0, pi]
-                    angle_err = abs(np.arctan2(sin_th, -cos_th))
-                    act_val = float(action[0][0]) if np.ndim(action) > 1 else float(action[0])
-
-                    ep_return += float(reward[0])
-                    ep_steps += 1
-
-                    # Accumulate whole-episode integrals
-                    angle_errors_sq.append(angle_err ** 2)
-                    iae_accum += angle_err * dt
-                    effort_accum += (act_val ** 2) * dt
-
-                    # Check if currently inside balance zone
-                    if angle_err < balance_angle_tol:
-                        upright_steps += 1
-                        balanced_errors_sq.append(angle_err ** 2)
-                    else:
-                        dynamic_errors_sq.append(angle_err ** 2)
-
-                    # Detect settling time (transition from dynamic swing-up to steady balance)
-                    if angle_err < balance_angle_tol and abs(pend_vel) < balance_vel_tol:
-                        settled_streak += 1
-                        if settled_streak >= min_settled_steps and settling_step is None:
-                            settling_step = ep_steps - min_settled_steps + 1
-                    else:
-                        settled_streak = 0
-
-                    # Detect motor stall from info dict or early termination before max horizon
-                    if info[0].get("stalled", False) or (done[0] and not info[0].get("TimeLimit.truncated", False)):
-                        stalled_in_ep = True
-
-                # Real-time synchronization when rendering is active
-                if args.render:
-                    compute_time = time.perf_counter() - step_start
-                    if compute_time < dt:
-                        time.sleep(dt - compute_time)
-
-            ep_idx += 1
-
-            # Record episode metrics
-            if not args.no_metrics and ep_steps > 0:
-                ep_rmse = float(np.sqrt(np.mean(angle_errors_sq)))
-                dyn_rmse = float(np.sqrt(np.mean(dynamic_errors_sq))) if dynamic_errors_sq else 0.0
-                bal_rmse = float(np.sqrt(np.mean(balanced_errors_sq))) if balanced_errors_sq else np.pi
-                up_ratio = (upright_steps / ep_steps) * 100.0
-                is_success = settling_step is not None and not stalled_in_ep
-                settle_time_val = settling_step * dt if settling_step is not None else None
-
-                results["returns"].append(ep_return)
-                results["rmse_total"].append(ep_rmse)
-                results["rmse_Dynamic"].append(dyn_rmse)
-                results["rmse_balanced"].append(bal_rmse)
-                results["iae_total"].append(iae_accum)
-                results["control_effort"].append(effort_accum)
-                results["upright_ratios"].append(up_ratio)
-
-                if is_success:
-                    results["successes"] += 1
-                    results["settling_times"].append(settle_time_val)
-                if stalled_in_ep:
-                    results["stalls"] += 1
-
-                # Store formatted row for CSV export
-                episode_rows.append({
-                    "episode": ep_idx,
-                    "success": int(is_success),
-                    "stalled": int(stalled_in_ep),
-                    "return": f"{ep_return:.4f}",
-                    "settling_time_s": f"{settle_time_val:.4f}" if settle_time_val is not None else "NaN",
-                    "upright_ratio_pct": f"{up_ratio:.2f}",
-                    "rmse_total_rad": f"{ep_rmse:.4f}",
-                    "rmse_dynamic_rad": f"{dyn_rmse:.4f}",
-                    "rmse_balanced_rad": f"{bal_rmse:.4f}",
-                    "iae_total_rad_s": f"{iae_accum:.4f}",
-                    "control_effort": f"{effort_accum:.4f}",
-                })
-
-                if args.render or (ep_idx % 10 == 0) or (ep_idx == args.episodes):
-                    t_set_str = f"{settle_time_val:.2f}s" if settle_time_val is not None else "N/A"
-                    print(
-                        f"Ep {ep_idx:3d} | Return: {ep_return:7.1f} | "
-                        f"Swing-Up Time: {t_set_str:>6} | "
-                        f"Upright: {up_ratio:5.1f}% | "
-                        f"RMSE: {ep_rmse:.3f} rad | "
-                        f"Stalled: {stalled_in_ep}"
-                    )
-
-            # Reset for next episode
-            obs = eval_env.reset()
+        while args.infinite or ep < args.episodes:
+            metrics, obs = run_episode(env, model, obs, dt, args.delay_steps, args.render, collect)
+            ep += 1
+            if metrics:
+                rows.append(metrics)
+                if args.render or ep % 10 == 0 or ep == args.episodes:
+                    ts = metrics["settling_time_s"]
+                    print(f"Ep {ep:3d} | Return: {metrics['return']:7.1f} | "
+                          f"Swing-Up Time: {'N/A' if np.isnan(ts) else f'{ts:.2f}s':>6} | "
+                          f"Upright: {metrics['upright_ratio_pct']:5.1f}% | "
+                          f"RMSE: {metrics['rmse_total_rad']:.3f} rad | "
+                          f"Stalled: {bool(metrics['stalled'])}")
             if args.render:
-                warmup_window(eval_env, frames=25)
-
-            # Check exit condition for finite mode
-            if not args.infinite and ep_idx >= args.episodes:
-                break
-
+                warmup_window(env, 25)
     except KeyboardInterrupt:
         print("\nEvaluation interrupted by user.")
     finally:
-        eval_env.close()
+        env.close()
 
-    # Print final aggregated benchmark report and save CSV
-    if not args.no_metrics and ep_idx > 0:
-        wall_elapsed = time.perf_counter() - wall_start
-        sr = (results["successes"] / ep_idx) * 100.0
-        stall_rate = (results["stalls"] / ep_idx) * 100.0
-        mean_settle = np.mean(results["settling_times"]) if results["settling_times"] else float("nan")
-        std_settle = np.std(results["settling_times"]) if results["settling_times"] else float("nan")
-
-        print("\n" + "=" * 65)
-        print(f" FURUTA PENDULUM BENCHMARK REPORT ({ep_idx} EPISODES in {wall_elapsed:.2f}s)")
-        print("=" * 65)
-        print(f" Success Rate (Settled >= 1s) : {sr:6.1f} %")
-        print(f" Stepper Motor Stall Rate     : {stall_rate:6.1f} %")
-        print(f" Mean Episode Return          : {np.mean(results['returns']):6.2f} +/- {np.std(results['returns']):.2f}")
-        print("-" * 65)
-        print(" 1. DYNAMIC PHASE (SWING-UP):")
-        print(f"    Settling Time (T_s)       : {mean_settle:6.2f} s   +/- {std_settle:.2f} s")
-        print(f"    Dynamic Phase RMSE        : {np.mean(results['rmse_Dynamic']):6.3f} rad")
-        print("-" * 65)
-        print(" 2. FULL EPISODE & STABILIZATION:")
-        print(f"    Time Spent Upright (<11°) : {np.mean(results['upright_ratios']):6.1f} %")
-        print(f"    Whole-Episode Angle RMSE  : {np.mean(results['rmse_total']):6.3f} rad")
-        print(f"    Balanced Zone Angle RMSE  : {np.mean(results['rmse_balanced']):6.3f} rad")
-        print(f"    Integral Abs Error (IAE)  : {np.mean(results['iae_total']):6.2f} rad*s")
-        print(f"    Control Effort (int u^2)  : {np.mean(results['control_effort']):6.2f} (rad/s)^2*s")
-        print("=" * 65)
-
-        csv_file = save_metrics_to_csv(episode_rows, results, args.csv_dir)
-        print(f"Saved evaluation metrics to CSV: '{csv_file}'")
+    if rows:
+        print_report(rows, time.perf_counter() - wall_start, args.delay_steps, dt)
+        print(f"Saved evaluation metrics to CSV: '{save_csv(rows, args.csv_dir, args.delay_steps)}'")
 
 
 if __name__ == "__main__":
