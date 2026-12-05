@@ -9,6 +9,7 @@ dependencies = [
     "onnxruntime>=1.30.0",
     "scipy>=1.17.1",
     "stable-baselines3>=2.9.0",
+    "tensorboard>=2.21.0",
     "torch>=2.5.1",
     "torchvision>=0.20.1",
     "trimesh>=5.1.0",

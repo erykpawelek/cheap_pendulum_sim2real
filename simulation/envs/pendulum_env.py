@@ -11,6 +11,30 @@ from . import stepper_motor
 from .as5600_encoder import AS5600Encoder
 
 
+# ---- Reward coefficients ----------------------------------------------------
+# reward = BASE_SHAPING * upright + (1 - BASE_SHAPING) * upright * vel_damping * arm_damping
+# BASE_SHAPING is small so spinning through the top gives almost no free points, while the
+# rest of the reward requires stopping at the upright position.
+BASE_SHAPING = 0.05
+# vel_damping = exp(-PENDULUM_VEL_COEF * pendulum_vel^2). Passing the top at 3 rad/s drops
+# the bonus to ~0.06, forcing the agent to brake early.
+PENDULUM_VEL_COEF = 0.3
+# arm_damping = exp(-(ARM_POS_COEF * motor_pos^2 + ARM_VEL_COEF * motor_vel^2
+#                     + COMMAND_COEF * target_vel^2 + ACTION_RATE_COEF * (target_vel - last_vel)^2))
+ARM_POS_COEF = 0.05
+ARM_VEL_COEF = 0.005
+COMMAND_COEF = 0.002
+# Penalty on the change of the motor command between control steps (jitter / commanded
+# acceleration). 0.02 is an untuned starting point: a 3 rad/s jump scales the reward by ~0.84.
+ACTION_RATE_COEF = 0.09
+
+# ---- Episode limits and reset distribution ---------------------------------
+ARM_LIMIT = 2 * np.pi        # [rad] episode terminates when |arm angle| exceeds this
+RESET_NOISE = 0.05           # [rad, rad/s] uniform +/- noise on initial qpos and qvel
+TOP_START_SPREAD = 0.3       # [rad] uniform +/- spread around upright for near-top starts
+ANYWHERE_START_PROB = 0.3    # share of non-top starts that begin anywhere on the circle
+
+
 def get_default_xml_path() -> str:
     """
     Dynamically resolves the absolute path to world_with_pendulum.xml 
@@ -81,6 +105,7 @@ class FurutaEnv(gym.Env):
         # (1 sample = 20 ms) older than the policy output.
         self.action_delay = action_delay
         self._pending = deque()
+        self._last_vel = 0.0  # motor command applied in the previous control step
 
         # Probability that an episode starts near upright (annealed by the training callback)
         self.top_start_prob = top_start_prob
@@ -144,12 +169,13 @@ class FurutaEnv(gym.Env):
         )
 
         # Check physical stall and arm rotation limit separately
-        arm_limit_hit = bool(abs(self.data.qpos[0]) > 2 * np.pi)
+        arm_limit_hit = bool(abs(self.data.qpos[0]) > ARM_LIMIT)
         terminated = bool(self.stepper.stalled or arm_limit_hit)
         truncated = False
 
         # Compute reward (returns 0.0 if terminated early)
         reward = self._compute_reward(true_obs, target_vel, terminated)
+        self._last_vel = target_vel
 
         # Report true stepper stall separately from arm angle limit violations
         info = {
@@ -173,13 +199,14 @@ class FurutaEnv(gym.Env):
 
         # The motor holds zero command until the first delayed action arrives
         self._pending = deque([np.zeros(1, dtype=np.float32)] * self.action_delay)
+        self._last_vel = 0.0
 
         # Reset MuJoCo data to initial XML state
         mujoco.mj_resetData(self.model, self.data)
         
         # Small perturbation for the motor arm position and joint velocities
-        qpos_noise = self.np_random.uniform(low=-0.05, high=0.05, size=self.model.nq)
-        qvel_noise = self.np_random.uniform(low=-0.05, high=0.05, size=self.model.nv)
+        qpos_noise = self.np_random.uniform(low=-RESET_NOISE, high=RESET_NOISE, size=self.model.nq)
+        qvel_noise = self.np_random.uniform(low=-RESET_NOISE, high=RESET_NOISE, size=self.model.nv)
         
         self.data.qpos[:] = self.model.qpos0 + qpos_noise
         
@@ -187,8 +214,8 @@ class FurutaEnv(gym.Env):
         # at rest (the real start, qpos[1] stays ~0) and sometimes anywhere on the circle
         if self.np_random.random() < self.top_start_prob:
             # Start near the top so the agent quickly discovers how to brake and balance
-            self.data.qpos[1] = np.pi + self.np_random.uniform(low=-0.3, high=0.3)
-        elif self.np_random.random() < 0.3:
+            self.data.qpos[1] = np.pi + self.np_random.uniform(low=-TOP_START_SPREAD, high=TOP_START_SPREAD)
+        elif self.np_random.random() < ANYWHERE_START_PROB:
             # Start anywhere for variety in the swing-up trajectory
             self.data.qpos[1] = self.np_random.uniform(low=-np.pi, high=np.pi)
         # No else branch on purpose: otherwise qpos[1] keeps qpos0 + small noise (~0 rad),
@@ -262,20 +289,19 @@ class FurutaEnv(gym.Env):
         upright_factor = (0.5 * (1.0 - cos_theta)) ** 2
         
         # 2. Strict pendulum velocity damping in range (0.0, 1.0]:
-        # Increased decay from -0.08 to -0.3 so passing the top at 3 rad/s 
-        # drops the bonus to ~0.06 instead of ~0.48, forcing the agent to brake early.
-        vel_damping = np.exp(-0.3 * (pendulum_vel ** 2))
+        # forces the agent to brake early instead of spinning through the top.
+        vel_damping = np.exp(-PENDULUM_VEL_COEF * (pendulum_vel ** 2))
         
-        # 3. Smooth control and arm centering factor in range (0.0, 1.0]:
+        # 3. Smooth control and arm centering factor in range (0.0, 1.0]; the last term
+        # penalizes jumps of the motor command between steps (commanded acceleration):
         arm_damping = np.exp(
-            - 0.05 * (motor_pos ** 2) 
-            - 0.005 * (motor_vel ** 2) 
-            - 0.002 * (target_vel ** 2)
+            - ARM_POS_COEF * (motor_pos ** 2)
+            - ARM_VEL_COEF * (motor_vel ** 2)
+            - COMMAND_COEF * (target_vel ** 2)
+            - ACTION_RATE_COEF * (target_vel - self._last_vel) ** 2
         )
         
-        # Reduced base shaping from 0.2 to 0.05 so spinning through the top gives almost 
-        # no free points, while 95% of the reward requires stopping at the upright position.
-        reward = 0.05 * upright_factor + 0.95 * (upright_factor * vel_damping * arm_damping)
+        reward = BASE_SHAPING * upright_factor + (1.0 - BASE_SHAPING) * (upright_factor * vel_damping * arm_damping)
         
         return float(reward)
 
