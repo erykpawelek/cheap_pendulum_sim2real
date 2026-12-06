@@ -8,11 +8,19 @@ dependencies = [
     "onnx>=1.22.0",
     "onnxruntime>=1.30.0",
     "onnxscript>=0.7.2",
+    "optuna>=5.0.0",
+    "pandas>=3.1.1",
     "scipy>=1.17.1",
     "stable-baselines3>=2.9.0",
+    "tensorboard>=2.21.0",
     "torch>=2.5.1",
     "torchvision>=0.20.1",
     "trimesh>=5.1.0",
     "urdf-parser-py>=0.0.4",
     "xacro>=2.1.1",
+]
+
+[dependency-groups]
+dev = [
+    "optuna-dashboard>=0.21.0",
 ]

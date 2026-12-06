@@ -129,9 +129,10 @@ cheap_pendulum_sim2real/
 │
 └── training/
     ├── training_sb_PPO.py   # PPO training (stable-baselines3 + VecNormalize)
-    └── logs/                # trained artifacts (git-ignored)
-        ├── ppo_furuta_pendulum.zip
-        └── vec_normalize.pkl
+    └── logs/                # archived runs (git-ignored)
+        └── <YYYY-MM-DD_HH-MM-SS>/
+            ├── ppo_furuta_pendulum.zip
+            └── vec_normalize.pkl
 ```
 
 Key facts:
@@ -231,8 +232,8 @@ uv run python -m training.training_sb_PPO
 - 4 parallel environments (`DummyVecEnv`),
 - `VecNormalize` normalises observations only (reward left untouched),
 - PPO (`MlpPolicy`, 1 000 000 timesteps),
-- saves the policy to `training/logs/ppo_furuta_pendulum.zip` and the
-  normalisation statistics to `training/logs/vec_normalize.pkl`.
+- saves the policy and normalisation statistics twice: an archived copy in
+  `training/logs/<YYYY-MM-DD_HH-MM-SS>/` and the latest copy in `models/`.
 - full specification (reward function, spaces, hyperparameters) is documented
   in [`docs/ppo_approach.md`](docs/ppo_approach.md).
 

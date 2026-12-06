@@ -20,7 +20,7 @@ class OnnxableFurutaPolicy(nn.Module):
         action_net: nn.Module,
         obs_mean: np.ndarray,
         obs_var: np.ndarray,
-        epsilon: float,
+        epsilon: float, #constant preventig from deviding by zero
         clip_obs: float,
         action_low: np.ndarray,
         action_high: np.ndarray,
@@ -31,7 +31,7 @@ class OnnxableFurutaPolicy(nn.Module):
 
         # Precompute standard deviation and register all constants as non-trainable buffers
         # so they are embedded directly as constant tensors inside the ONNX model
-        obs_std = np.sqrt(obs_var + epsilon)
+        obs_std = np.sqrt(obs_var + epsilon) #denominator of the normalization
         self.register_buffer("obs_mean", torch.as_tensor(obs_mean, dtype=torch.float32))
         self.register_buffer("obs_std", torch.as_tensor(obs_std, dtype=torch.float32))
         self.register_buffer("clip_obs", torch.tensor(clip_obs, dtype=torch.float32))
@@ -134,19 +134,19 @@ def main() -> None:
     parser.add_argument(
         "--model",
         type=Path,
-        default=Path("training/logs/ppo_furuta_pendulum.zip"),
+        default=Path("models/ppo_furuta_pendulum.zip"),
         help="Path to the saved SB3 PPO .zip archive.",
     )
     parser.add_argument(
         "--stats",
         type=Path,
-        default=Path("training/logs/vec_normalize.pkl"),
+        default=Path("models/vec_normalize.pkl"),
         help="Path to the saved VecNormalize .pkl file.",
     )
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("training/logs/furuta_policy.onnx"),
+        default=Path("models/furuta_policy.onnx"),
         help="Destination path for the exported .onnx file.",
     )
     args = parser.parse_args()
